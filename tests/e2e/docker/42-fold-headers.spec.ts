@@ -50,18 +50,34 @@ test("project sections and ticket clusters fold with ←/→, clicks, and surviv
     expect(await tui.getScreenText()).toMatch(TICKET_OPEN);
     await tui.screenshot("fold-headers-open");
 
-    // ← on a row with no stack folds its ticket cluster…
+    // ← on a row with no stack folds its ticket cluster, and the cursor
+    // goes to the folded header…
     await tui.selectRow("feature/to-delete");
     await tui.sendKey("ArrowLeft");
     await tui.waitForMatch(TICKET_FOLDED);
     await tui.waitForGone("feature/to-delete");
+    expect(await tui.selectedRow()).toMatch(/^│▌▸ — ENG-123/);
     await tui.screenshot("fold-headers-ticket-folded");
-    // …and → under it unfolds it.
+    // …where → unfolds it.
     await tui.sendKey("ArrowRight");
     await tui.waitForMatch(TICKET_OPEN);
     await tui.waitForText("feature/to-delete");
 
+    // The cursor stops on the project header: ⏎ folds and unfolds it.
+    await tui.sendKey("Home");
+    await tui.waitForMatch(/^│▌▾ ═ Dashboard Revamp ═/m);
+    expect(await tui.keyBar()).toContain("⏎ fold");
+    expect(await tui.keyBar()).toContain("l project");
+    await tui.sendKey("Enter");
+    await tui.waitForMatch(/^│▌▸ ═ Dashboard Revamp ═ +\+\d+ hidden /m);
+    await tui.waitForGone("feature/to-delete");
+    await tui.screenshot("fold-headers-project-selected-folded");
+    await tui.sendKey("Enter");
+    await tui.waitForMatch(PROJECT_OPEN);
+    await tui.waitForText("feature/to-delete");
+
     // A click on the project's arrow folds the whole section.
+    await tui.selectRow("feature/to-delete");
     await tui.clickText("▾ ═ Dashboard Revamp");
     await tui.waitForMatch(PROJECT_FOLDED);
     await tui.waitForGone("feature/to-delete");
