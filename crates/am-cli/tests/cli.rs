@@ -304,6 +304,11 @@ fn settings_set_coerces_and_validates() {
     let o = env.run(&["settings", "set", "worktreeSort", "x"]);
     assert_eq!(o.code, 1);
     assert!(o.stderr.contains("can't be set from the CLI"));
+    for key in ["collapsedStacks", "collapsedHeaders"] {
+        let o = env.run(&["settings", "set", key, "x"]);
+        assert_eq!(o.code, 1, "{key}");
+        assert!(o.stderr.contains("can't be set from the CLI"), "{key}: {}", o.stderr);
+    }
     let o = env.run(&["settings", "set", "keyBindings", "x"]);
     assert_eq!(o.code, 1);
     assert!(o.stderr.contains("Key bindings"));

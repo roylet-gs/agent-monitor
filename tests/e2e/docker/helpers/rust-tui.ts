@@ -81,8 +81,11 @@ export class RustTui extends TuiPage {
     return m ? m[1] : "";
   }
 
-  /** Move the worktree selection to the row whose name starts with `branch`. */
-  async selectRow(branch: string, max = 10): Promise<void> {
+  /**
+   * Move the worktree selection to the row whose name starts with `branch`
+   * (the cursor also stops on project and ticket headers on the way).
+   */
+  async selectRow(branch: string, max = 14): Promise<void> {
     // Several passes: a row can move while we walk the list (e.g. a new
     // worktree is re-sorted once its Linear ticket arrives).
     for (let pass = 0; pass < 3; pass++) {

@@ -79,5 +79,6 @@ test("a folded stack stays folded after a restart", async ({ page }) => {
   // Back to the default fixtures (no stack) in the cache for later specs.
   await resetMock();
   await tui.sendKey("r");
-  await tui.waitForGone("▾", 20_000);
+  // The stack's arrow goes (a ticket header keeps its own `▾`).
+  await expect.poll(async () => OPEN_ROOT.test(await tui.getScreenText()), { timeout: 20_000 }).toBe(false);
 });

@@ -22,10 +22,12 @@ async function paneRows(tui: RustTui): Promise<string[]> {
 
 /**
  * A worktree row: border, selection bar or space, any stack-tree prefix,
- * then a status glyph and the name. Headers (`│work ───`, `│ — ENG-123 … —`),
- * blank lines and session rows (`├ ● claude …`) don't match.
+ * then a status glyph and the name. Headers (`│work ───`, `│ ▾ — ENG-123 … —`,
+ * `│ ▾ ═ Project ═`), blank lines and session rows (`├ ● claude …`) don't match.
  */
-const WORKTREE_ROW = /^│[▌ ](?:[│├└]─ |│  | {3})*[^\s│├└─—] \S/;
+const WORKTREE_ROW = /^│[▌ ](?![▾▸] [—═])(?:[│├└]─ |│  | {3})*[^\s│├└─—] \S/;
+/** A project or ticket header, which the cursor stops on too. */
+const HEADER_ROW = /^│[▌ ][▾▸] [—═]/;
 
 test("the list scrolls only when the selection leaves the view", async ({ page }) => {
   const tui = new RustTui(page);
@@ -55,16 +57,16 @@ test("the list scrolls only when the selection leaves the view", async ({ page }
   expect(await selIndex()).toBeLessThan(bottomPage.length - 1);
   await tui.screenshot("list-scroll-after-up");
 
-  // Keep going up while a worktree row is still above the selection on
+  // Keep going up while a worktree row or header is still above the selection on
   // this page: the page never moves.
   for (let guard = 0; guard < 20; guard++) {
     const rows = await paneRows(tui);
     const sel = rows.findIndex((l) => l.startsWith("│▌"));
-    if (!rows.slice(0, sel).some((l) => WORKTREE_ROW.test(l))) break;
+    if (!rows.slice(0, sel).some((l) => WORKTREE_ROW.test(l) || HEADER_ROW.test(l))) break;
     await tui.sendKey("ArrowUp");
     expect((await paneRows(tui))[0]).toBe(bottomPage[0]);
   }
-  // The selection is now the top worktree row on the page; one more ↑
+  // The selection is now the top stop on the page; one more ↑
   // scrolls the page to bring the row above into view.
   const atTop = await tui.selectedName();
   await tui.sendKey("ArrowUp");

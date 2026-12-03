@@ -162,9 +162,9 @@ impl Command {
             Command::PageUp => "Page up",
             Command::Top => "Jump to top",
             Command::Bottom => "Jump to bottom",
-            Command::Collapse => "Collapse stack",
-            Command::Expand => "Expand stack",
-            Command::FoldAll => "Fold all stacks",
+            Command::Collapse => "Collapse",
+            Command::Expand => "Expand",
+            Command::FoldAll => "Fold all",
         }
     }
 
@@ -200,9 +200,9 @@ impl Command {
     /// One-line description (on the dashboard) under the Key bindings page.
     pub fn help(self) -> &'static str {
         match self {
-            Command::Open => "Open in the IDE (resumes the last agent session); double-click does the same",
+            Command::Open => "Open in the IDE (resumes the last agent session); double-click does the same. On a project or ticket header, fold or unfold it",
             Command::OpenPr => "The branch's PR in the browser (o also works while unbound)",
-            Command::OpenLinear => "The branch's Linear ticket",
+            Command::OpenLinear => "The branch's Linear ticket; on a header, that project or ticket",
             Command::OpenProject => "The ticket's Linear project",
             Command::NewWorktree => "New worktree form",
             Command::Delete => "Delete the selected worktree (asks first)",
@@ -227,9 +227,9 @@ impl Command {
             Command::PageUp => "Ten rows up (pgup always works)",
             Command::Top => "First row (home always works)",
             Command::Bottom => "Last row (end always works)",
-            Command::Collapse => "Fold the selected row's stack down to its root (← always works)",
-            Command::Expand => "Unfold the selected stack, or go to its first stacked branch (→ always works)",
-            Command::FoldAll => "Fold every stack to its root; when all are folded, unfold them all",
+            Command::Collapse => "Fold the selected row's stack down to its root; again, its ticket cluster, then its project section. On a header, fold it (← always works)",
+            Command::Expand => "Unfold the selected stack or header, or go to its first stacked branch (→ always works)",
+            Command::FoldAll => "Fold every stack, ticket cluster and project section; when all are folded, unfold them all",
         }
     }
 

@@ -173,6 +173,11 @@ pub fn set(key: &str, value: &str) {
               Fold or unfold a stack in the dashboard with ← / → or z.");
     }
 
+    if key == "collapsedHeaders" {
+        fail("collapsedHeaders lists the dashboard's folded project sections and ticket clusters and can't be set from the CLI.\n\
+              Fold or unfold them in the dashboard with ← / → or z.");
+    }
+
     if key == "dailyTokensMode" && am_core::settings::DailyTokensMode::parse(value).is_none() {
         fail(&format!(
             "Invalid value for dailyTokensMode: {value}. Use one of: {}.",

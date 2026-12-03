@@ -606,6 +606,9 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App, collector: &data:
         if let Some(folds) = app.folds_to_save() {
             app.save_folds(folds);
         }
+        if let Some(headers) = app.headers_to_save() {
+            app.save_headers(headers);
+        }
         match &app.notice {
             Some(n) if notice_since.as_ref().is_none_or(|(_, shown)| shown != n) => {
                 notice_since = Some((Instant::now(), n.clone()));
