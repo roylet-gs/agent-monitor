@@ -6,27 +6,27 @@
 class AgentMonitor < Formula
   desc "Terminal dashboard for Claude Code agents across git worktrees"
   homepage "https://github.com/roylet-gs/agent-monitor"
-  version "2.1.87"
+  version "2.1.88"
 
   on_macos do
     on_arm do
-      url "https://github.com/roylet-gs/agent-monitor/releases/download/v2.1.87/agent-monitor-v2.1.87-darwin-arm64.tar.gz"
-      sha256 "1a2ae7723447da5117f8d339c3789893bec57c9af822036af5aab56694f498aa"
+      url "https://github.com/roylet-gs/agent-monitor/releases/download/v2.1.88/agent-monitor-v2.1.88-darwin-arm64.tar.gz"
+      sha256 "e53d6e48b2013e83eb6f22f484a19e7143a8518f636b97f378c3d460503144fc"
     end
     on_intel do
-      url "https://github.com/roylet-gs/agent-monitor/releases/download/v2.1.87/agent-monitor-v2.1.87-darwin-x64.tar.gz"
-      sha256 "1d35d0ce2d941ff8315fd2857b2c5cc5e07d474471f136d5069215b8848c2c37"
+      url "https://github.com/roylet-gs/agent-monitor/releases/download/v2.1.88/agent-monitor-v2.1.88-darwin-x64.tar.gz"
+      sha256 "b4f2ec48311211c414d5a7fca000e4e91fcf66669599d9df5d77c1982465777d"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/roylet-gs/agent-monitor/releases/download/v2.1.87/agent-monitor-v2.1.87-linux-arm64.tar.gz"
-      sha256 "030b56144cbade630369f277822e5d725db0dfd116a873e32dccbff50fa26cc3"
+      url "https://github.com/roylet-gs/agent-monitor/releases/download/v2.1.88/agent-monitor-v2.1.88-linux-arm64.tar.gz"
+      sha256 "7e26aba091e13a6ad1cd235624398b4d9551ffc78476c7bd22a6aff5d5a7f613"
     end
     on_intel do
-      url "https://github.com/roylet-gs/agent-monitor/releases/download/v2.1.87/agent-monitor-v2.1.87-linux-x64.tar.gz"
-      sha256 "dc1f5634508566c6ac7df7ecb0532ab50d452276d892c568ba3cc993344a9b08"
+      url "https://github.com/roylet-gs/agent-monitor/releases/download/v2.1.88/agent-monitor-v2.1.88-linux-x64.tar.gz"
+      sha256 "19a605bd7e9157d266daedabcf7de0aa3e37cf412e4a6ac996a75a13af9ca453"
     end
   end
 
