@@ -4,15 +4,15 @@ expression: "render(&app, 110, 20)"
 ---
 ╭─am v0.0.0 · Worktrees ─────────────────────────────────────────────────────────────────────────────────────╮
 │agent-monitor ──────────────────────────────────────────────────────────────────────────────────────────────│
-│  — EPIC-A Epic EPIC-A —                                                                                    │
+│ ▾ — EPIC-A Epic EPIC-A —                                                                                   │
 │ ▾ · feature/a1                                                                 ENG-1 In Progress ↑2 ±3  4m │
 │   └─ · feature/a2                                                              ENG-2 In Progress ↑2 ±3  4m │
 │   · feature/d1                                                                 ENG-7 In Progress ↑2 ±3  4m │
 │                                                                                                            │
-│  — EPIC-B Epic EPIC-B —                                                                                    │
+│ ▾ — EPIC-B Epic EPIC-B —                                                                                   │
 │▌▸ · feature/b1  +2 stacked hidden                                              ENG-5 In Progress ↑2 ±3  4m │
 │                                                                                                            │
-│  — EPIC-C Epic EPIC-C —                                                                                    │
+│ ▾ — EPIC-C Epic EPIC-C —                                                                                   │
 │   ┌ feature/connect-1787 · no worktree                                                                     │
 │ ▾ · feature/c1                                                                 ENG-5 In Progress ↑2 ±3  4m │
 │   └─ · feature/c2                                                              ENG-6 In Progress ↑2 ±3  4m │

@@ -199,6 +199,9 @@ pub struct Settings {
     /// Worktree ids of the dashboard's folded stack roots (`←`, `z`, a click
     /// on the fold arrow), so folds survive a restart.
     pub collapsed_stacks: Vec<String>,
+    /// The dashboard's folded `═ Project ═` sections and `— ticket —`
+    /// clusters (`project:<name>`, `ticket:<id>`), so folds survive a restart.
+    pub collapsed_headers: Vec<String>,
     #[serde(skip)]
     pub raw: serde_json::Map<String, serde_json::Value>,
 }
@@ -298,6 +301,7 @@ impl Default for Settings {
             review_badge_total: false,
             ignored_reviews: Vec::new(),
             collapsed_stacks: Vec::new(),
+            collapsed_headers: Vec::new(),
             raw: Default::default(),
         }
     }
@@ -854,6 +858,17 @@ mod tests {
         assert_eq!(back.collapsed_stacks, s.collapsed_stacks);
         let bad = Settings::parse(r#"{"collapsedStacks":"nope","ide":"zed"}"#);
         assert!(bad.collapsed_stacks.is_empty() && bad.ide == "zed");
+    }
+
+    #[test]
+    fn collapsed_headers_round_trip() {
+        assert!(Settings::default().collapsed_headers.is_empty());
+        let s = Settings::parse(r#"{"collapsedHeaders":["project:Billing","ticket:ENG-1"],"ide":"zed"}"#);
+        assert_eq!(s.collapsed_headers, ["project:Billing", "ticket:ENG-1"]);
+        let back = Settings::parse(&serde_json::to_string(&s).unwrap());
+        assert_eq!(back.collapsed_headers, s.collapsed_headers);
+        let bad = Settings::parse(r#"{"collapsedHeaders":7,"ide":"zed"}"#);
+        assert!(bad.collapsed_headers.is_empty() && bad.ide == "zed");
     }
 
     #[test]

@@ -143,6 +143,9 @@ pub enum Target {
     Worktree(usize),
     /// A stack root's fold arrow or `+N stacked hidden` pill: fold/unfold.
     Fold(usize),
+    /// A project or ticket header's fold arrow or `+N hidden` pill (`rows`
+    /// index): fold/unfold it.
+    FoldHeader(usize),
     /// The `⬆ vX.Y.Z available` notice: offer to update.
     Update,
     /// Anywhere in the jobs pane: focus it.
@@ -2104,7 +2107,8 @@ fn draw_worktrees(f: &mut Frame, app: &App, theme: &Theme, area: Rect, now: i64,
     let inner = block.inner(area);
     f.render_widget(block, area);
 
-    if app.flat.is_empty() && !app.rows.iter().any(|r| matches!(r, Row::Pending(_))) {
+    // Rows all folded away under their headers still draw the headers.
+    if app.flat.is_empty() && !app.rows.iter().any(|r| matches!(r, Row::Pending(_)) || crate::app::header_key(r).is_some()) {
         let msg = match (app.loaded, app.snapshot.hidden_worktrees) {
             (false, _) => "Loading…".to_string(),
             (true, 0) => "No worktrees yet — press A to add a repository".to_string(),
@@ -2168,14 +2172,29 @@ fn draw_worktrees(f: &mut Frame, app: &App, theme: &Theme, area: Rect, now: i64,
                     Span::styled("─".repeat(rule), theme.fg(theme.border)),
                 ])
             }
-            Row::Project(Some(name)) => Line::from(vec![
-                Span::styled("═ ", theme.fg(theme.magenta)),
-                Span::styled(name.clone(), theme.bold(theme.magenta)),
-                Span::styled(" ═", theme.fg(theme.magenta)),
-            ]),
+            Row::Project(Some(name)) => {
+                let key = crate::app::project_key_of(name);
+                let mut spans = vec![
+                    Span::styled(format!(" {} ", header_arrow(app, &key)), theme.fg(theme.magenta)),
+                    Span::styled("═ ", theme.fg(theme.magenta)),
+                    Span::styled(name.clone(), theme.bold(theme.magenta)),
+                    Span::styled(" ═", theme.fg(theme.magenta)),
+                ];
+                spans.extend(header_pill(app, theme, &key, inner.width));
+                Line::from(spans)
+            }
             // Ends the last project section: what follows has no project.
-            Row::Project(None) => Line::styled("═ No project ═", theme.faint()),
-            Row::Ticket(t) => Line::styled(format!("  — {} —", truncate(t, inner.width as usize - 6)), theme.faint()),
+            Row::Project(None) => Line::styled("   ═ No project ═", theme.faint()),
+            Row::Ticket { key, label } => {
+                let pill: Vec<Span> = header_pill(app, theme, key, inner.width).collect();
+                let room = (inner.width as usize).saturating_sub(9 + pill.iter().map(|s| s.content.width()).sum::<usize>());
+                let mut spans = vec![
+                    Span::styled(format!(" {} ", header_arrow(app, key)), theme.faint()),
+                    Span::styled(format!("— {} —", truncate(label, room)), theme.faint()),
+                ];
+                spans.extend(pill);
+                Line::from(spans)
+            }
             // The stack below is built on this branch, which has no worktree.
             Row::Base(b) => {
                 // Over the root's status glyph (past the fold gutter).
@@ -2194,6 +2213,25 @@ fn draw_worktrees(f: &mut Frame, app: &App, theme: &Theme, area: Rect, now: i64,
     // selection keeps its own highlight. A stack root's fold arrow and
     // `+N stacked hidden` pill fold/unfold it (pushed after, so they win).
     for (n, row) in app.rows.iter().skip(start).take(height).enumerate() {
+        // A project or ticket header: its arrow and `+N hidden` pill fold it.
+        if let Some(key) = crate::app::header_key(row) {
+            let y = inner.y + n as u16;
+            let target = Target::FoldHeader(start + n);
+            hits.push(Hit { rect: Rect::new(inner.x + 1, y, 1, 1), target, selected: false });
+            if let Some(&hidden) = app.header_hidden.get(&key) {
+                let pill = header_pill_text(hidden, wide(inner.width));
+                let mut x = 0u16;
+                for span in &lines[n].spans {
+                    let w = span.content.width() as u16;
+                    if span.content == pill {
+                        hits.push(Hit { rect: Rect::new(inner.x + x, y, w, 1).intersection(inner), target, selected: false });
+                        break;
+                    }
+                    x += w;
+                }
+            }
+            continue;
+        }
         if let Row::Worktree(i) | Row::Session(i, _) = row {
             let selected = *row == Row::Worktree(app.selected) && focused;
             push_row(hits, inner, n, Target::Worktree(*i), selected);
@@ -2641,6 +2679,23 @@ fn scroll_start(offset: &Cell<usize>, len: usize, height: usize, sel: (usize, us
     start = start.min(len.saturating_sub(height));
     offset.set(start);
     start
+}
+
+/// A project or ticket header's fold arrow.
+fn header_arrow(app: &App, key: &str) -> char {
+    if app.collapsed_headers.contains(key) { FOLD_CLOSED } else { FOLD_OPEN }
+}
+
+/// The pill on a folded project or ticket header: ` +5 hidden ` (` +5 `
+/// when narrow).
+fn header_pill_text(hidden: usize, wide: bool) -> String {
+    if wide { format!(" +{hidden} hidden ") } else { format!(" +{hidden} ") }
+}
+
+fn header_pill<'a>(app: &App, theme: &Theme, key: &str, width: u16) -> impl Iterator<Item = Span<'a>> {
+    let pill = app.header_hidden.get(key).map(|&n| header_pill_text(n, wide(width)));
+    let style = theme.bold(theme.yellow).add_modifier(Modifier::REVERSED);
+    pill.into_iter().flat_map(move |p| [Span::raw(" "), Span::styled(p, style)])
 }
 
 /// The pill on a folded stack's root: ` +3 stacked hidden ` (` +3 ` when narrow).
@@ -3482,11 +3537,10 @@ fn dashboard_actions(app: &App) -> ActionBar {
             Some(Command::ReviewSplit) => bar.command(&app.keymap, Command::ReviewSplit, "reviews beside list", prio),
             Some(Command::ReviewWindow) => bar.command(&app.keymap, Command::ReviewWindow, "reviews in new window", prio),
             Some(Command::Bottom) => bar.command(&app.keymap, Command::Bottom, "bottom", prio),
-            // Only while there are stacks to fold.
+            // Only while there are stacks, tickets or projects to fold.
             Some(Command::FoldAll) => {
-                let roots = app.stack_roots();
-                if !roots.is_empty() {
-                    let label = if roots.iter().all(|r| app.collapsed.contains(r)) { "unfold all" } else { "fold all" };
+                if !app.stack_roots().is_empty() || !app.header_keys().is_empty() {
+                    let label = if app.all_folded() { "unfold all" } else { "fold all" };
                     bar.command(&app.keymap, Command::FoldAll, label, prio);
                 }
             }
@@ -3778,7 +3832,7 @@ fn draw_help(f: &mut Frame, theme: &Theme, area: Rect, keymap: &crate::keymap::K
         (&[C::MoveDown, C::MoveUp], "  ↑ / ↓", "move"),
         (&[C::Top, C::Bottom], "", "top / bottom"),
         (&[C::PageDown, C::PageUp], "", "page down / up"),
-        (&[C::Collapse, C::Expand, C::FoldAll], "", "fold / unfold the stack (▾ ▸, clickable) / all stacks"),
+        (&[C::Collapse, C::Expand, C::FoldAll], "", "fold / unfold stack, ticket, project (▾ ▸, clickable) / all"),
         (&[C::Open], "", "open (IDE; resumes last agent session)"),
         (&[C::OpenPr, C::OpenLinear, C::OpenProject], "", "open PR / Linear ticket / Linear project"),
         (&[C::ToggleLog], "", "toggle log pane (Settings → View logs… opens the file)"),
@@ -4399,7 +4453,7 @@ mod tests {
         // No side or bottom border (the key bar's `│` separators aside).
         let body = |s: &str| s.lines().rev().skip(1).map(str::to_string).collect::<Vec<_>>().join("\n");
         assert!(!body(&screen).contains('│') && !screen.contains('╰'), "{screen}");
-        assert!(!app.rows.iter().any(|r| matches!(r, Row::Spacer | Row::Ticket(_))));
+        assert!(!app.rows.iter().any(|r| matches!(r, Row::Spacer | Row::Ticket { .. })));
         // Same worktrees, same order.
         assert_eq!(app.flat.iter().map(|v| v.worktree.id.clone()).collect::<Vec<_>>(),
             fixture().flat.iter().map(|v| v.worktree.id.clone()).collect::<Vec<_>>());
@@ -6981,7 +7035,7 @@ mod tests {
                 Row::Spacer => "spacer",
                 Row::Repo(_) => "repo",
                 Row::Project(_) => "project",
-                Row::Ticket(_) => "ticket",
+                Row::Ticket { .. } => "ticket",
                 Row::Base(_) => "base",
                 Row::Worktree(_) => "wt",
                 Row::Pending(_) => "pending",
@@ -7032,7 +7086,7 @@ mod tests {
                 Row::Spacer => "spacer",
                 Row::Repo(_) => "repo",
                 Row::Project(_) => "project",
-                Row::Ticket(_) => "ticket",
+                Row::Ticket { .. } => "ticket",
                 Row::Base(_) => "base",
                 Row::Worktree(_) => "wt",
                 Row::Pending(_) => "pending",
@@ -7063,7 +7117,7 @@ mod tests {
                 Row::Spacer => "spacer",
                 Row::Repo(_) => "repo",
                 Row::Project(_) => "project",
-                Row::Ticket(_) => "ticket",
+                Row::Ticket { .. } => "ticket",
                 Row::Base(_) => "base",
                 Row::Worktree(_) => "wt",
                 Row::Pending(_) => "pending",
@@ -7080,7 +7134,7 @@ mod tests {
                 Row::Spacer => "spacer".to_string(),
                 Row::Repo(_) => "repo".into(),
                 Row::Project(_) => "project".into(),
-                Row::Ticket(t) => format!("ticket {}", t.split(' ').next().unwrap_or("")),
+                Row::Ticket { label: t, .. } => format!("ticket {}", t.split(' ').next().unwrap_or("")),
                 Row::Base(b) => format!("base {b}"),
                 Row::Worktree(i) => app.flat[*i].worktree.id.clone(),
                 Row::Pending(_) => "pending".into(),
@@ -7140,7 +7194,7 @@ mod tests {
                 "repo", "w3",
             ],
         );
-        assert!(app.rows.contains(&Row::Ticket("EPIC-A Epic EPIC-A".into())));
+        assert!(app.rows.contains(&Row::Ticket { key: "ticket:EPIC-A".into(), label: "EPIC-A Epic EPIC-A".into() }));
         let order: Vec<&str> = app.flat.iter().map(|v| v.worktree.id.as_str()).collect();
         assert_eq!(order, ["a1", "a2", "d1", "b1", "b2", "b3", "c1", "c2", "w3"], "flat follows the rows");
     }
@@ -7196,10 +7250,17 @@ mod tests {
         assert_eq!(app.tree[at(&app, "b1")], "▸ ");
         let screen = render(&app, 120, 24);
         assert!(screen.contains("+2 stacked hidden"), "{screen}");
-        // Folded: survives a refresh; ← again changes nothing.
+        // Folded: survives a refresh; ← again folds the ticket cluster it's
+        // in, and the selection moves on to the next row still shown.
         app.apply(app.snapshot.clone());
-        app.on_key(Key::Left);
         assert!(app.folded.contains_key("b1") && selected(&app) == "b1");
+        app.on_key(Key::Left);
+        assert_eq!(app.header_hidden.get("ticket:EPIC-B"), Some(&3));
+        assert_eq!(selected(&app), "c1");
+        // → right under the folded header opens it again (selection stays).
+        app.on_key(Key::Right);
+        assert!(app.header_hidden.is_empty() && selected(&app) == "c1");
+        app.selected = at(&app, "b1");
         // → unfolds, then steps into the stack; → on a stacked row does nothing.
         app.on_key(Key::Right);
         assert!(app.folded.is_empty());
@@ -7208,11 +7269,16 @@ mod tests {
         assert_eq!(selected(&app), "b2");
         app.on_key(Key::Right);
         assert_eq!(selected(&app), "b2");
-        // Only roots fold: a row without a stack has no arrow and ← leaves it.
+        // Only roots fold: a row without a stack has no arrow, and ← on it
+        // folds its ticket cluster instead.
         app.selected = at(&app, "d1");
-        app.on_key(Key::Left);
-        assert!(app.folded.is_empty() && selected(&app) == "d1");
         assert_eq!(app.tree[at(&app, "d1")], "  ");
+        app.on_key(Key::Left);
+        assert!(app.folded.is_empty());
+        assert_eq!(app.header_hidden.get("ticket:EPIC-A"), Some(&3));
+        assert_eq!(selected(&app), "b1");
+        app.on_key(Key::Right);
+        assert!(app.header_hidden.is_empty() && selected(&app) == "b1");
         // A worktree created inside a folded stack unfolds it.
         app.selected = at(&app, "c2");
         app.on_key(Key::Left);
@@ -7230,23 +7296,28 @@ mod tests {
         assert!(screen.contains("z fold all"), "on the key bar while there are stacks:\n{screen}");
         app.selected = app.flat.iter().position(|v| v.worktree.id == "b3").unwrap();
         app.on_key(Key::Char('z'));
-        let mut folded: Vec<&str> = app.folded.keys().map(String::as_str).collect();
+        let mut folded: Vec<&str> = app.collapsed.iter().map(String::as_str).collect();
         folded.sort();
         assert_eq!(folded, ["a1", "b1", "c1"]);
-        assert_eq!(app.selected_view().unwrap().worktree.id, "b1", "a hidden selection moves to its root");
-        assert_eq!(app.notice.as_deref(), Some("Folded 3 stacks"));
+        let mut headers: Vec<&str> = app.header_hidden.keys().map(String::as_str).collect();
+        headers.sort();
+        assert_eq!(headers, ["ticket:EPIC-A", "ticket:EPIC-B", "ticket:EPIC-C"]);
+        assert_eq!(app.selected_view().unwrap().worktree.id, "w3", "a hidden selection moves to the next row shown");
+        assert_eq!(app.notice.as_deref(), Some("Folded 3 tickets, 3 stacks"));
         assert!(render(&app, 160, 24).contains("z unfold all"));
-        // One stack opened by hand: `z` folds it again rather than unfolding all.
+        // One opened by hand (→ under it, across the repo header): `z` folds
+        // it again rather than unfolding all.
         app.on_key(Key::Right);
+        assert_eq!(app.header_hidden.len(), 2);
         app.on_key(Key::Char('z'));
-        assert_eq!(app.folded.len(), 3);
+        assert_eq!(app.header_hidden.len(), 3);
         app.on_key(Key::Char('z'));
-        assert!(app.folded.is_empty());
-        assert_eq!(app.notice.as_deref(), Some("Unfolded 3 stacks"));
+        assert!(app.folded.is_empty() && app.header_hidden.is_empty() && app.collapsed.is_empty());
+        assert_eq!(app.notice.as_deref(), Some("Unfolded 3 tickets, 3 stacks"));
         // No stacks: says so, and the key bar leaves it out.
         let mut flat = fixture();
         flat.on_key(Key::Char('z'));
-        assert_eq!(flat.notice.as_deref(), Some("No stacked branches to fold"));
+        assert_eq!(flat.notice.as_deref(), Some("Nothing to fold"));
         assert!(!render(&flat, 160, 12).contains("fold all"));
     }
 
@@ -7307,6 +7378,174 @@ mod tests {
         let (x, y) = find(&app, 120, 24, "feature/c1");
         app.on_mouse(Mouse::Click { x, y, double: false });
         assert!(app.folded.is_empty());
+    }
+
+    /// `epic_stacks` sorted by Linear project: a*/d1 in Alpha, b*/c* in Beta.
+    fn project_stacks(tickets: bool) -> App {
+        use am_core::settings::{Direction, SortCriterion, SortKey};
+        let mut app = epic_stacks();
+        app.settings.group_stacks_by_ticket = tickets;
+        app.settings.worktree_sort = vec![SortCriterion { key: SortKey::LinearProject, direction: Direction::Asc, enabled: true }];
+        let mut snap = app.snapshot.clone();
+        for v in &mut snap.groups[0].worktrees {
+            let name = if v.worktree.id.starts_with(['a', 'd']) { "Alpha" } else { "Beta" };
+            if let Some(l) = &mut v.linear {
+                l.project = Some(LinearProject { id: name.into(), name: name.into(), color: None, url: None });
+            }
+        }
+        // As the collector's sort would: by project, otherwise as listed.
+        snap.groups[0].worktrees.sort_by_key(|v| !v.worktree.id.starts_with(['a', 'd']));
+        app.apply(snap);
+        app
+    }
+
+    #[test]
+    fn left_folds_a_stack_then_its_ticket_then_its_project() {
+        let mut app = project_stacks(true);
+        // d1 leaves the epic: in Alpha, but under no ticket header.
+        let mut snap = app.snapshot.clone();
+        let d1 = snap.groups[0].worktrees.iter_mut().find(|v| v.worktree.id == "d1").unwrap();
+        d1.linear.as_mut().unwrap().parent = None;
+        app.apply(snap);
+        let at = |app: &App, id: &str| app.flat.iter().position(|v| v.worktree.id == id).unwrap();
+        let selected = |app: &App| app.selected_view().unwrap().worktree.id.clone();
+        assert_eq!(app.enclosing[at(&app, "a2")], ["ticket:EPIC-A", "project:Alpha"]);
+        assert_eq!(app.enclosing[at(&app, "d1")], ["project:Alpha"]);
+        let screen = render(&app, 120, 24);
+        assert!(screen.contains("▾ ═ Alpha ═") && screen.contains("▾ — EPIC-A Epic EPIC-A —"), "{screen}");
+        app.selected = at(&app, "a2");
+        app.on_key(Key::Left);
+        assert!(app.collapsed.contains("a1") && selected(&app) == "a1", "the stack first");
+        app.on_key(Key::Left);
+        assert_eq!(app.header_hidden.get("ticket:EPIC-A"), Some(&2), "then its ticket cluster");
+        assert_eq!(selected(&app), "d1", "the selection moves on to the next row shown");
+        app.on_key(Key::Left);
+        assert_eq!(app.header_hidden.get("project:Alpha"), Some(&3), "then its project");
+        assert_eq!(selected(&app), "b1");
+        // → right under the folded project header opens it; its ticket stays folded.
+        app.on_key(Key::Right);
+        assert!(!app.header_hidden.contains_key("project:Alpha") && app.header_hidden.contains_key("ticket:EPIC-A"));
+        assert_eq!(selected(&app), "b1");
+        // → on the row right under the folded ticket opens that.
+        app.selected = at(&app, "d1");
+        app.on_key(Key::Right);
+        assert!(app.header_hidden.is_empty() && selected(&app) == "d1");
+    }
+
+    #[test]
+    fn project_sections_fold_and_unfold() {
+        use crate::app::Mouse;
+        let mut app = project_stacks(false);
+        let at = |app: &App, id: &str| app.flat.iter().position(|v| v.worktree.id == id).unwrap();
+        let selected = |app: &App| app.selected_view().unwrap().worktree.id.clone();
+        // No ticket headers: ← on a row without a stack folds its project.
+        app.selected = at(&app, "d1");
+        app.on_key(Key::Left);
+        assert_eq!(app.header_hidden.get("project:Alpha"), Some(&3));
+        assert!(!app.flat.iter().any(|v| v.worktree.id.starts_with(['a', 'd'])));
+        assert_eq!(selected(&app), "b1");
+        let screen = render(&app, 120, 24);
+        assert!(screen.contains("▸ ═ Alpha ═  +3 hidden"), "{screen}");
+        assert!(screen.contains("▾ ═ Beta ═"), "{screen}");
+        assert!(render(&app, 160, 24).contains("z fold all"));
+        // → on the first row after it (across Beta's header) unfolds it.
+        app.on_key(Key::Right);
+        assert!(app.header_hidden.is_empty() && selected(&app) == "b1");
+        // A click on a header's arrow folds it, on its pill unfolds it.
+        render(&app, 120, 24);
+        let (x, y) = find(&app, 120, 24, "▾ ═ Beta ═");
+        app.on_mouse(Mouse::Click { x, y, double: false });
+        assert_eq!(app.header_hidden.get("project:Beta"), Some(&5));
+        render(&app, 120, 24);
+        let (x, y) = find(&app, 120, 24, "+5 hidden");
+        app.on_mouse(Mouse::Click { x, y, double: false });
+        assert!(app.header_hidden.is_empty());
+        // A worktree created inside a folded project opens it.
+        app.selected = at(&app, "d1");
+        app.on_key(Key::Left);
+        app.pending_select = Some("a2".into());
+        app.apply(app.snapshot.clone());
+        assert!(app.header_hidden.is_empty() && selected(&app) == "a2");
+    }
+
+    #[test]
+    fn everything_folded_still_draws_the_headers() {
+        let mut app = project_stacks(true);
+        app.on_key(Key::Char('z'));
+        assert_eq!(app.notice.as_deref(), Some("Folded 2 projects, 3 tickets, 3 stacks"));
+        let screen = render(&app, 120, 24);
+        assert!(screen.contains("▸ ═ Alpha ═  +3 hidden") && screen.contains("▸ ═ Beta ═  +5 hidden"), "{screen}");
+        assert!(!screen.contains("No worktrees"), "{screen}");
+        // The other repo's row stays; → there opens the folded header just
+        // above it (across the repo header). Its tickets are still folded.
+        assert_eq!(app.selected_view().unwrap().worktree.id, "w3");
+        app.on_key(Key::Right);
+        assert!(!app.header_hidden.contains_key("project:Beta") && app.header_hidden.contains_key("project:Alpha"));
+        assert!(app.header_hidden.contains_key("ticket:EPIC-B"));
+        app.on_key(Key::Char('z'));
+        app.on_key(Key::Char('z'));
+        assert!(app.header_hidden.is_empty() && app.collapsed.is_empty() && app.collapsed_headers.is_empty());
+        assert_eq!(app.notice.as_deref(), Some("Unfolded 2 projects, 3 tickets, 3 stacks"));
+    }
+
+    #[test]
+    fn compact_view_folds_projects_but_not_tickets() {
+        let mut app = project_stacks(true);
+        app.settings.compact_view = true;
+        app.collapsed_headers.insert("ticket:EPIC-A".into());
+        app.rebuild_rows();
+        assert!(app.header_hidden.is_empty(), "no ticket headers to fold in compact view");
+        assert_eq!(app.enclosing[0], ["project:Alpha"]);
+        app.collapsed_headers.insert("project:Alpha".into());
+        app.rebuild_rows();
+        assert_eq!(app.header_hidden.get("project:Alpha"), Some(&3));
+    }
+
+    #[test]
+    fn folded_headers_are_remembered_and_pruned_once_gone() {
+        let mut app = project_stacks(false);
+        assert_eq!(app.headers_to_save(), None);
+        app.selected = app.flat.iter().position(|v| v.worktree.id == "d1").unwrap();
+        app.on_key(Key::Left);
+        assert_eq!(app.headers_to_save(), Some(vec!["project:Alpha".to_string()]));
+        let saved = Settings { collapsed_headers: vec!["project:Alpha".into()], ..app.settings.clone() };
+        app.set_settings(saved.clone());
+        assert_eq!(app.headers_to_save(), None);
+        assert_eq!(app.header_hidden.get("project:Alpha"), Some(&3), "still folded after the save");
+        // A project no listed worktree has any more is dropped…
+        app.collapsed_headers.insert("project:Gone".into());
+        assert_eq!(app.headers_to_save(), None);
+        // …but not before Linear data is in, or while Linear fails…
+        let mut no_linear = app.snapshot.clone();
+        no_linear.groups.iter_mut().flat_map(|g| &mut g.worktrees).for_each(|v| v.linear = None);
+        let mut kept = project_stacks(false);
+        kept.snapshot = no_linear;
+        kept.settings = app.settings.clone();
+        kept.collapsed_headers = app.collapsed_headers.clone();
+        assert_eq!(kept.headers_to_save(), Some(vec!["project:Alpha".to_string(), "project:Gone".to_string()]));
+        app.snapshot.health.linear_failing = true;
+        assert_eq!(app.headers_to_save().map(|l| l.len()), Some(2));
+        app.snapshot.health.linear_failing = false;
+        // …nor while filters hide worktrees (they may have it).
+        app.snapshot.hidden_worktrees = 2;
+        app.collapsed_headers.insert("ticket:ENG-404".into());
+        assert_eq!(
+            app.headers_to_save(),
+            Some(vec!["project:Alpha".to_string(), "project:Gone".to_string(), "ticket:ENG-404".to_string()])
+        );
+        // Changed in settings.json (another window): taken over.
+        app.set_settings(Settings { collapsed_headers: vec![], ..saved });
+        app.rebuild_rows();
+        assert!(app.header_hidden.is_empty());
+    }
+
+    #[test]
+    fn folded_project_and_ticket_headers_render() {
+        let mut app = project_stacks(true);
+        app.collapsed_headers.extend(["project:Alpha".to_string(), "ticket:EPIC-B".to_string()]);
+        app.rebuild_rows();
+        app.selected = app.flat.iter().position(|v| v.worktree.id == "c1").unwrap();
+        insta::assert_snapshot!(render(&app, 110, 16));
     }
 
     #[test]

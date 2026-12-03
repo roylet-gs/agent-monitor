@@ -76,8 +76,11 @@ pub enum Row {
     Repo(String),
     /// `═ Project ═` header; `None` is `═ No project ═`, over the project-less
     /// rows that follow project sections in the same group.
+    /// Foldable (`collapsedHeaders`, key [`project_key`]) unless `None`.
     Project(Option<String>),
-    Ticket(String),
+    /// `— ENG-123 title —` over a ticket cluster; foldable by `key`
+    /// (`ticket:<id>`).
+    Ticket { key: String, label: String },
     /// Faint line above a stack whose root is built on a branch that has no
     /// worktree (`Snapshot::stack_base`). No selection index.
     Base(String),
@@ -246,11 +249,21 @@ pub struct App {
     pub fold_gutter: bool,
     /// Collapsed worktree id → how many stacked rows it hides.
     pub folded: std::collections::HashMap<String, usize>,
+    /// Folded project sections and ticket clusters (`project:<name>`,
+    /// `ticket:<id>`), seeded from and saved to `collapsedHeaders`
+    /// ([`App::headers_to_save`]).
+    pub collapsed_headers: std::collections::HashSet<String>,
+    /// Folded header key → how many worktrees it hides.
+    pub header_hidden: std::collections::HashMap<String, usize>,
+    /// Per `flat` row: the keys of the shown headers it sits under,
+    /// innermost first (ticket, then project), for `←`.
+    pub enclosing: Vec<Vec<String>>,
 }
 
 impl App {
     pub fn new(settings: Settings) -> App {
         let collapsed = settings.collapsed_stacks.iter().cloned().collect();
+        let collapsed_headers = settings.collapsed_headers.iter().cloned().collect();
         App {
             keymap: crate::keymap::Keymap::from_settings(&settings),
             settings,
@@ -291,6 +304,9 @@ impl App {
             hits: Default::default(),
             list_scroll: Default::default(),
             collapsed,
+            collapsed_headers,
+            header_hidden: Default::default(),
+            enclosing: Vec::new(),
             folded: Default::default(),
             fold_gutter: false,
         }
@@ -475,6 +491,10 @@ impl App {
         self.rows.clear();
         self.tree.clear();
         self.folded.clear();
+        self.header_hidden.clear();
+        self.enclosing.clear();
+        // Ticket headers aren't drawn in compact view, so they don't fold there.
+        let tickets_fold = !self.settings.compact_view;
         // Creates whose worktree isn't in the snapshot yet: (job, group id, group name).
         // Tmp-space creates wait at the end of the tmp space.
         let listed = |id: &str| self.snapshot.groups.iter().any(|g| g.worktrees.iter().any(|v| v.worktree.id == id));
@@ -553,6 +573,8 @@ impl App {
                 if std::mem::take(&mut cluster_ended) && !matches!(self.rows.last(), Some(Row::Spacer)) {
                     self.rows.push(Row::Spacer);
                 }
+                let mut enclosing: Vec<String> = Vec::new();
+                let mut project_key = None;
                 if by_project {
                     let project = project_of(stack);
                     if last_project.as_ref() != Some(&project) {
@@ -563,23 +585,39 @@ impl App {
                         if project.is_some() || any_project {
                             self.rows.push(Row::Project(project.clone()));
                         }
-                        last_project = Some(project);
+                        last_project = Some(project.clone());
                     }
+                    project_key = project.as_deref().map(project_key_of);
+                }
+                // A folded project section shows only its header.
+                if let Some(key) = project_key.as_ref().filter(|k| self.collapsed_headers.contains(*k)) {
+                    *self.header_hidden.entry(key.clone()).or_default() += stack.len();
+                    continue;
                 }
                 // A header for a ticket two or more stacks share, or for the
                 // parent ticket a stack's tickets belong to (even alone).
                 if let Some(t) = &tickets[n] {
                     let (prev, next) = (pos.checked_sub(1).and_then(key_at), key_at(pos + 1));
                     let me = keys[n].as_ref();
+                    let key = ticket_key_of(&t.id);
                     if prev != me && (next == me || t.parent) {
                         // A blank line above the cluster too, unless it opens a section.
                         if !matches!(self.rows.last(), None | Some(Row::Repo(_)) | Some(Row::Project(_)) | Some(Row::Spacer)) {
                             self.rows.push(Row::Spacer);
                         }
-                        self.rows.push(Row::Ticket(format!("{} {}", t.id, t.title)));
+                        self.rows.push(Row::Ticket { key: key.clone(), label: format!("{} {}", t.id, t.title) });
                     }
                     cluster_ended = next != me && (prev == me || t.parent);
+                    // Under a ticket header (this cluster has one).
+                    if tickets_fold && (prev == me || next == me || t.parent) {
+                        if self.collapsed_headers.contains(&key) {
+                            *self.header_hidden.entry(key).or_default() += stack.len();
+                            continue;
+                        }
+                        enclosing.push(key);
+                    }
                 }
+                enclosing.extend(project_key);
                 let root = &group.worktrees[stack[0].0];
                 if let Some(base) = self.snapshot.stack_base.get(&root.worktree.id) {
                     self.rows.push(Row::Base(base.clone()));
@@ -604,6 +642,7 @@ impl App {
                         self.rows.extend((0..v.sessions.len()).map(|k| Row::Session(at, k)));
                     }
                     self.flat.push(v.clone());
+                    self.enclosing.push(enclosing.clone());
                     // A stack's root carries its fold arrow in the gutter.
                     self.tree.push(match gutter {
                         false => prefix.clone(),
@@ -639,7 +678,7 @@ impl App {
         // Compact: no blank lines, and no ticket headers (the ticket column
         // names it). Neither takes a selection index.
         if self.settings.compact_view {
-            self.rows.retain(|r| !matches!(r, Row::Spacer | Row::Ticket(_)));
+            self.rows.retain(|r| !matches!(r, Row::Spacer | Row::Ticket { .. }));
         }
     }
 
@@ -1156,6 +1195,14 @@ impl App {
                 self.toggle_fold(i);
                 Action::None
             }
+            Target::FoldHeader(row) => {
+                self.jobs.focused = false;
+                if let Some(p) = &mut self.reviews {
+                    p.focused = false;
+                }
+                self.toggle_header(row);
+                Action::None
+            }
             Target::Item(list, i) => self.pick(list, i),
         }
     }
@@ -1389,6 +1436,49 @@ impl App {
         (list != saved).then_some(list)
     }
 
+    /// The folded headers to save as `collapsedHeaders`, when they differ
+    /// from what's saved. A key goes only once no listed worktree names its
+    /// project or ticket, and never while filters hide worktrees (they may
+    /// hold it), before Linear data has arrived (at startup the first
+    /// snapshots have none) or while Linear is failing.
+    pub fn headers_to_save(&self) -> Option<Vec<String>> {
+        let views: Vec<&WorktreeView> = self.snapshot.groups.iter().flat_map(|g| &g.worktrees).collect();
+        let prune = views.iter().any(|v| v.linear.is_some())
+            && self.snapshot.hidden_worktrees == 0
+            && !self.snapshot.health.linear_failing;
+        let named = |key: &str| {
+            views.iter().any(|v| {
+                let Some(l) = &v.linear else { return false };
+                l.project.as_ref().is_some_and(|p| project_key_of(&p.name) == key)
+                    || ticket_key_of(&l.identifier) == key
+                    || l.parent.as_ref().is_some_and(|p| ticket_key_of(&p.identifier) == key)
+            })
+        };
+        let mut list: Vec<String> = self.collapsed_headers.iter().filter(|k| !prune || named(k)).cloned().collect();
+        list.sort();
+        let mut saved = self.settings.collapsed_headers.clone();
+        saved.sort();
+        saved.dedup();
+        (list != saved).then_some(list)
+    }
+
+    /// Save `collapsedHeaders`; false (with the error as the notice) when it
+    /// couldn't be written.
+    pub fn save_headers(&mut self, list: Vec<String>) -> bool {
+        match crate::settings_ui::persist("collapsedHeaders", serde_json::json!(list)) {
+            Ok(s) => {
+                am_core::debug!("tui", "saved {} folded header(s)", list.len());
+                self.set_settings(s);
+                true
+            }
+            Err(e) => {
+                self.settings.collapsed_headers = list;
+                self.notice = Some(e);
+                false
+            }
+        }
+    }
+
     /// Save `collapsedStacks`; false (with the error as the notice) when it
     /// couldn't be written.
     pub fn save_folds(&mut self, list: Vec<String>) -> bool {
@@ -1413,6 +1503,9 @@ impl App {
         // own saves already match `collapsed`.
         if settings.collapsed_stacks != self.settings.collapsed_stacks {
             self.collapsed = settings.collapsed_stacks.iter().cloned().collect();
+        }
+        if settings.collapsed_headers != self.settings.collapsed_headers {
+            self.collapsed_headers = settings.collapsed_headers.iter().cloned().collect();
         }
         self.keymap = crate::keymap::Keymap::from_settings(&settings);
         self.settings = settings;
@@ -1880,24 +1973,80 @@ impl App {
         }
     }
 
-    /// ←: fold the selected row's stack (anywhere in it) down to its root.
+    /// ←: fold the selected row's stack (anywhere in it) down to its root;
+    /// with nothing left to fold there, its ticket cluster, then its project.
     fn collapse_selected(&mut self) {
         let Some(id) = self.selected_view().map(|v| v.worktree.id.clone()) else { return };
         let root = self.stack_root(&id);
         if self.has_stacked(&root) && self.collapsed.insert(root.clone()) {
             self.rebuild_rows();
+            self.select_worktree(&root);
+            return;
         }
-        self.select_worktree(&root);
+        let Some(key) = self.enclosing.get(self.selected).and_then(|keys| keys.first()).cloned() else {
+            self.select_worktree(&root);
+            return;
+        };
+        self.collapsed_headers.insert(key);
+        self.rebuild_keeping_near(&id);
     }
 
-    /// →: unfold the selected root; on an unfolded one, go to the first
-    /// branch stacked on it.
+    /// Rebuild the rows and select `id`, or (when it's folded away) the
+    /// first row still shown after where it was, else the last before it.
+    fn rebuild_keeping_near(&mut self, id: &str) {
+        let before: Vec<String> = self.flat.iter().map(|v| v.worktree.id.clone()).collect();
+        let at = before.iter().position(|x| x == id).unwrap_or(0);
+        self.rebuild_rows();
+        let shown = |x: &String| self.flat.iter().position(|v| &v.worktree.id == x);
+        let pick = before[at..].iter().find_map(shown).or_else(|| before[..at].iter().rev().find_map(shown));
+        self.selected = pick.unwrap_or(0);
+        self.mark_selected_seen();
+    }
+
+    /// The folded header `→` on the selection opens: the nearest one just
+    /// above it (only headers and blank lines between, a repo's included), else, on the last
+    /// row, the first one below. With nothing listed, the first one.
+    fn folded_header_near(&self) -> Option<String> {
+        let folded = |r: &Row| header_key(r).filter(|k| self.collapsed_headers.contains(k));
+        let Some(pos) = self.rows.iter().position(|r| *r == Row::Worktree(self.selected)).filter(|_| !self.flat.is_empty())
+        else {
+            return self.rows.iter().find_map(folded);
+        };
+        for r in self.rows[..pos].iter().rev() {
+            if !matches!(r, Row::Spacer | Row::Repo(_) | Row::Project(_) | Row::Ticket { .. } | Row::Base(_)) {
+                break;
+            }
+            if let Some(k) = folded(r) {
+                return Some(k);
+            }
+        }
+        if self.selected + 1 == self.flat.len() {
+            return self.rows[pos..].iter().find_map(folded);
+        }
+        None
+    }
+
+    /// →: unfold the selected root, or a folded section right above it; on
+    /// an unfolded root, go to the first branch stacked on it.
     fn expand_selected(&mut self) {
-        let Some(id) = self.selected_view().map(|v| v.worktree.id.clone()) else { return };
-        if self.collapsed.remove(&id) {
+        let id = self.selected_view().map(|v| v.worktree.id.clone());
+        if let Some(id) = &id
+            && self.collapsed.remove(id)
+        {
             self.rebuild_rows();
-            self.select_worktree(&id);
-        } else if self.snapshot.stack.get(&id).is_none_or(|p| !self.listed(p)) && self.has_stacked(&id) {
+            self.select_worktree(id);
+            return;
+        }
+        if let Some(key) = self.folded_header_near() {
+            self.collapsed_headers.remove(&key);
+            match id {
+                Some(id) => self.rebuild_keeping_near(&id),
+                None => self.rebuild_rows(),
+            }
+            return;
+        }
+        let Some(id) = id else { return };
+        if self.snapshot.stack.get(&id).is_none_or(|p| !self.listed(p)) && self.has_stacked(&id) {
             self.move_by(1);
         }
     }
@@ -1929,29 +2078,68 @@ impl App {
         roots
     }
 
-    /// `z`: fold every stack; when all are folded already, unfold them all.
+    /// The project and ticket headers on screen that can fold.
+    pub fn header_keys(&self) -> Vec<String> {
+        self.rows.iter().filter_map(header_key).collect()
+    }
+
+    /// Whether `z` would unfold (everything foldable is folded already).
+    pub fn all_folded(&self) -> bool {
+        self.stack_roots().iter().all(|r| self.collapsed.contains(r))
+            && self.header_keys().iter().all(|k| self.collapsed_headers.contains(k))
+    }
+
+    /// `z`: fold every stack, ticket cluster and project section; when all
+    /// are folded already, unfold them all.
     fn toggle_fold_all(&mut self) {
         let roots = self.stack_roots();
-        if roots.is_empty() {
-            self.notice = Some("No stacked branches to fold".into());
+        let headers = self.header_keys();
+        if roots.is_empty() && headers.is_empty() {
+            self.notice = Some("Nothing to fold".into());
             return;
         }
         let keep = self.selected_view().map(|v| v.worktree.id.clone());
-        let fold = !roots.iter().all(|r| self.collapsed.contains(r));
-        if fold {
+        let fold = !self.all_folded();
+        let counts = if fold {
             self.collapsed.extend(roots.iter().cloned());
+            self.collapsed_headers.extend(headers.iter().cloned());
+            (roots.len(), headers.iter().filter(|k| k.starts_with("ticket:")).count(), headers.iter().filter(|k| k.starts_with("project:")).count())
         } else {
             roots.iter().for_each(|r| {
                 self.collapsed.remove(r);
             });
+            let tickets = self.collapsed_headers.iter().filter(|k| k.starts_with("ticket:")).count();
+            let projects = self.collapsed_headers.iter().filter(|k| k.starts_with("project:")).count();
+            self.collapsed_headers.clear();
+            (roots.len(), tickets, projects)
+        };
+        let plural = |n: usize, what: &str| (n > 0).then(|| format!("{n} {what}{}", if n == 1 { "" } else { "s" }));
+        let parts: Vec<String> =
+            [plural(counts.2, "project"), plural(counts.1, "ticket"), plural(counts.0, "stack")].into_iter().flatten().collect();
+        let what = if parts.is_empty() { "everything".to_string() } else { parts.join(", ") };
+        self.notice = Some(if fold { format!("Folded {what}") } else { format!("Unfolded {what}") });
+        match keep {
+            Some(id) => {
+                let root = self.stack_root(&id);
+                self.rebuild_keeping_near(&id);
+                if !self.flat.iter().any(|v| v.worktree.id == id) {
+                    self.select_worktree(&root);
+                }
+            }
+            None => self.rebuild_rows(),
         }
-        let n = roots.len();
-        let s = if n == 1 { "" } else { "s" };
-        self.notice = Some(if fold { format!("Folded {n} stack{s}") } else { format!("Unfolded {n} stack{s}") });
-        self.rebuild_rows();
-        if let Some(id) = keep {
-            let root = self.stack_root(&id);
-            self.select_worktree(if self.flat.iter().any(|v| v.worktree.id == id) { &id } else { &root });
+    }
+
+    /// A click on a project or ticket header's fold arrow or `+N hidden`
+    /// pill (`rows` index): fold or unfold it, keeping the selection near.
+    pub fn toggle_header(&mut self, row: usize) {
+        let Some(key) = self.rows.get(row).and_then(header_key) else { return };
+        if !self.collapsed_headers.remove(&key) {
+            self.collapsed_headers.insert(key);
+        }
+        match self.selected_view().map(|v| v.worktree.id.clone()) {
+            Some(id) => self.rebuild_keeping_near(&id),
+            None => self.rebuild_rows(),
         }
     }
 
@@ -1959,6 +2147,15 @@ impl App {
     fn reveal(&mut self, id: &str) {
         let root = self.stack_root(id);
         self.collapsed.remove(&root);
+        let view = self.snapshot.groups.iter().flat_map(|g| &g.worktrees).find(|v| v.worktree.id == id);
+        if let Some(l) = view.and_then(|v| v.linear.as_ref()) {
+            let mut keys = vec![ticket_key_of(&l.identifier)];
+            keys.extend(l.project.as_ref().map(|p| project_key_of(&p.name)));
+            keys.extend(l.parent.as_ref().map(|p| ticket_key_of(&p.identifier)));
+            for k in keys {
+                self.collapsed_headers.remove(&k);
+            }
+        }
     }
 
     /// A click on a stack root's fold arrow or its `+N stacked hidden` pill:
@@ -2062,6 +2259,25 @@ fn linear_url(url: &str, s: &Settings) -> String {
         url.replacen("https://linear.app/", "linear://", 1)
     } else {
         url.to_string()
+    }
+}
+
+/// The `collapsedHeaders` key of a `═ Project ═` section.
+pub fn project_key_of(name: &str) -> String {
+    format!("project:{name}")
+}
+
+/// The `collapsedHeaders` key of a `— ticket —` cluster.
+pub fn ticket_key_of(id: &str) -> String {
+    format!("ticket:{id}")
+}
+
+/// A foldable header row's key (`No project` has none).
+pub fn header_key(row: &Row) -> Option<String> {
+    match row {
+        Row::Project(Some(name)) => Some(project_key_of(name)),
+        Row::Ticket { key, .. } => Some(key.clone()),
+        _ => None,
     }
 }
 

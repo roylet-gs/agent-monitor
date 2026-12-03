@@ -162,9 +162,9 @@ impl Command {
             Command::PageUp => "Page up",
             Command::Top => "Jump to top",
             Command::Bottom => "Jump to bottom",
-            Command::Collapse => "Collapse stack",
-            Command::Expand => "Expand stack",
-            Command::FoldAll => "Fold all stacks",
+            Command::Collapse => "Collapse",
+            Command::Expand => "Expand",
+            Command::FoldAll => "Fold all",
         }
     }
 
@@ -227,9 +227,9 @@ impl Command {
             Command::PageUp => "Ten rows up (pgup always works)",
             Command::Top => "First row (home always works)",
             Command::Bottom => "Last row (end always works)",
-            Command::Collapse => "Fold the selected row's stack down to its root (← always works)",
-            Command::Expand => "Unfold the selected stack, or go to its first stacked branch (→ always works)",
-            Command::FoldAll => "Fold every stack to its root; when all are folded, unfold them all",
+            Command::Collapse => "Fold the selected row's stack down to its root; again, its ticket cluster, then its project section (← always works)",
+            Command::Expand => "Unfold the selected stack or the folded ticket/project right above it, or go to its first stacked branch (→ always works)",
+            Command::FoldAll => "Fold every stack, ticket cluster and project section; when all are folded, unfold them all",
         }
     }
 

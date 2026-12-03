@@ -22,10 +22,10 @@ async function paneRows(tui: RustTui): Promise<string[]> {
 
 /**
  * A worktree row: border, selection bar or space, any stack-tree prefix,
- * then a status glyph and the name. Headers (`│work ───`, `│ — ENG-123 … —`),
- * blank lines and session rows (`├ ● claude …`) don't match.
+ * then a status glyph and the name. Headers (`│work ───`, `│ ▾ — ENG-123 … —`,
+ * `│ ▾ ═ Project ═`), blank lines and session rows (`├ ● claude …`) don't match.
  */
-const WORKTREE_ROW = /^│[▌ ](?:[│├└]─ |│  | {3})*[^\s│├└─—] \S/;
+const WORKTREE_ROW = /^│[▌ ](?![▾▸] [—═])(?:[│├└]─ |│  | {3})*[^\s│├└─—] \S/;
 
 test("the list scrolls only when the selection leaves the view", async ({ page }) => {
   const tui = new RustTui(page);

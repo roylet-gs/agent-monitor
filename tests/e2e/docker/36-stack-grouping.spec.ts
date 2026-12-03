@@ -122,8 +122,13 @@ test("stacks group under their parent ticket, show an unpulled base and fold wit
   await tui.sendKey("ArrowRight");
   await tui.waitForMatch(STACKED_PAIR);
 
-  // Mouse: a click on the `▾` arrow folds, a click on the pill unfolds.
-  await tui.clickText("▾");
+  // Mouse: a click on the root's `▾` arrow (not the ticket header's above
+  // it) folds, a click on the pill unfolds.
+  await tui.waitForStableScreen();
+  const lines2 = await tui.lines();
+  const rootRow = lines2.findIndex((l) => row("feature/to-delete").test(l));
+  const arrow = await tui.cellCenter([...lines2[rootRow]].indexOf("▾"), rootRow);
+  await page.mouse.click(arrow.x, arrow.y);
   await tui.waitForMatch(FOLDED_ROOT);
   await tui.waitForGone("feature/pair");
   await tui.screenshot("stack-folded-by-click");
@@ -132,13 +137,15 @@ test("stacks group under their parent ticket, show an unpulled base and fold wit
   await tui.waitForGone("stacked hidden");
   expect(await tui.getScreenText()).toMatch(OPEN_ROOT);
 
-  // `z` folds every stack, and with all folded unfolds them all.
+  // `z` folds every stack and ticket cluster (the stack goes under its
+  // folded `▸ — ENG-100 … —` header), and with all folded unfolds them all.
   await tui.sendKey("z");
-  await tui.waitForMatch(FOLDED_ROOT);
-  await tui.waitForText("Folded 1 stack");
+  await tui.waitForText("Folded 1 ticket, 1 stack");
+  await tui.waitForMatch(/▸ — ENG-100 Epic one — +\+2 hidden /);
+  await tui.waitForGone("feature/to-delete");
   await tui.sendKey("z");
   await tui.waitForMatch(STACKED_PAIR);
-  await tui.waitForText("Unfolded 1 stack");
+  await tui.waitForText("Unfolded 1 ticket, 1 stack");
 
   // Settings → Group stacks by ticket off: no ticket header (the stack stays).
   await toggleGroupByTicket(tui, "off");

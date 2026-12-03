@@ -1,0 +1,20 @@
+---
+source: crates/am-tui/src/ui.rs
+expression: "render(&app, 110, 16)"
+---
+╭─am v0.0.0 · Worktrees ─────────────────────────────────────────────────────────────────────────────────────╮
+│agent-monitor ──────────────────────────────────────────────────────────────────────────────────────────────│
+│ ▸ ═ Alpha ═  +3 hidden                                                                                     │
+│                                                                                                            │
+│ ▾ ═ Beta ═                                                                                                 │
+│ ▸ — EPIC-B Epic EPIC-B —  +3 hidden                                                                        │
+│                                                                                                            │
+│ ▾ — EPIC-C Epic EPIC-C —                                                                                   │
+│▌▾ · feature/c1                                                                 ENG-5 In Progress ↑2 ±3  4m │
+│   └─ · feature/c2                                                              ENG-6 In Progress ↑2 ±3  4m │
+│                                                                                                            │
+│gridsight ──────────────────────────────────────────────────────────────────────────────────────────────────│
+│   · main                                                                                         ↑2 ±3  4m │
+│                                                                                                            │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────── 1 of 3 ╯
+ ⏎ open  │ g PR  l linear  │ n new  d delete  │ v reviews  s settings  r refresh  │ h help  q quit
