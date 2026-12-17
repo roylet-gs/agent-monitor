@@ -262,6 +262,13 @@ pub struct App {
     /// The cursor is on this project/ticket header (`⏎` folds it, `l`/`p`
     /// open it in Linear) instead of on `flat[selected]`.
     pub header_cursor: Option<String>,
+    /// Which of the headers with that key the cursor is on (the same project,
+    /// `No project` or epic heads a section in several groups): its group's
+    /// repo id and how many before it in that group share the key.
+    header_at: (String, usize),
+    /// Per `rows` line: the `snapshot.groups` index it belongs to
+    /// (`usize::MAX` for the sections of creates in repos with no rows).
+    row_group: Vec<usize>,
     /// Ticket header key → the project header it sits under.
     pub header_parent: std::collections::HashMap<String, String>,
 }
@@ -314,6 +321,8 @@ impl App {
             header_hidden: Default::default(),
             enclosing: Vec::new(),
             header_cursor: None,
+            header_at: Default::default(),
+            row_group: Vec::new(),
             header_parent: Default::default(),
             folded: Default::default(),
             fold_gutter: false,
@@ -504,6 +513,7 @@ impl App {
         self.header_hidden.clear();
         self.enclosing.clear();
         self.header_parent.clear();
+        self.row_group.clear();
         // Ticket headers aren't drawn in compact view, so they don't fold there.
         let tickets_fold = !self.settings.compact_view;
         // Creates whose worktree isn't in the snapshot yet: (job, group id, group name).
@@ -522,7 +532,7 @@ impl App {
                 (!wt.is_some_and(listed)).then_some((j.id, id, name))
             })
             .collect();
-        for group in &self.snapshot.groups {
+        for (gi, group) in self.snapshot.groups.iter().enumerate() {
             if group.worktrees.is_empty() {
                 continue;
             }
@@ -679,7 +689,9 @@ impl App {
                 }
                 !here
             });
+            self.row_group.resize(self.rows.len(), gi);
         }
+        self.row_group.resize(self.rows.len(), usize::MAX);
         // Creates in a repo with no visible rows yet get their own section.
         pending.sort_by(|a, b| a.1.cmp(&b.1));
         let mut last_repo: Option<String> = None;
@@ -695,8 +707,13 @@ impl App {
         }
         // Compact: no blank lines, and no ticket headers (the ticket column
         // names it). Neither takes a selection index.
+        self.row_group.resize(self.rows.len(), usize::MAX);
         if self.settings.compact_view {
-            self.rows.retain(|r| !matches!(r, Row::Spacer | Row::Ticket { .. }));
+            let keep: Vec<bool> = self.rows.iter().map(|r| !matches!(r, Row::Spacer | Row::Ticket { .. })).collect();
+            let mut k = keep.iter();
+            self.rows.retain(|_| *k.next().unwrap());
+            let mut k = keep.iter();
+            self.row_group.retain(|_| *k.next().unwrap());
         }
     }
 
@@ -2029,7 +2046,69 @@ impl App {
     /// The `rows` index of the header the cursor is on, if it's on one.
     pub fn selected_header_row(&self) -> Option<usize> {
         let key = self.header_cursor.as_ref()?;
-        self.rows.iter().position(|r| header_key(r).as_ref() == Some(key))
+        let (repo, nth) = &self.header_at;
+        let group = self.group_index(repo);
+        let mut first = None;
+        let mut last_in_group = None;
+        let mut n = 0;
+        for (at, r) in self.rows.iter().enumerate() {
+            if header_key(r).as_ref() != Some(key) {
+                continue;
+            }
+            first.get_or_insert(at);
+            if self.row_group.get(at).copied() == Some(group) {
+                if n == *nth {
+                    return Some(at);
+                }
+                n += 1;
+                last_in_group = Some(at);
+            }
+        }
+        last_in_group.or(first)
+    }
+
+    /// The `snapshot.groups` index of the group with repo id `repo`
+    /// (`usize::MAX`: none, as for the sections of pending creates).
+    fn group_index(&self, repo: &str) -> usize {
+        self.snapshot.groups.iter().position(|g| g.repo.id == repo).unwrap_or(usize::MAX)
+    }
+
+    /// Which header `rows[row]` is: its key, group repo id and how many
+    /// headers before it in that group share the key.
+    fn header_at_row(&self, row: usize) -> Option<(String, (String, usize))> {
+        let key = header_key(self.rows.get(row)?)?;
+        let group = self.row_group.get(row).copied().unwrap_or(usize::MAX);
+        let repo = self.snapshot.groups.get(group).map(|g| g.repo.id.clone()).unwrap_or_default();
+        let nth = (0..row).filter(|&n| self.row_group.get(n) == Some(&group) && header_key(&self.rows[n]).as_ref() == Some(&key)).count();
+        Some((key, (repo, nth)))
+    }
+
+    /// Which header with `key` sits over line `anchor`: the last one at or
+    /// before it in its group, else the last before it, else the first.
+    fn header_near(&self, key: &str, anchor: usize) -> Option<usize> {
+        let with_key = |n: &usize| header_key(&self.rows[*n]).as_deref() == Some(key);
+        let group = self.row_group.get(anchor).copied();
+        let before = || (0..=anchor.min(self.rows.len().saturating_sub(1))).rev().filter(with_key);
+        before()
+            .find(|&n| self.row_group.get(n).copied() == group)
+            .or_else(|| before().next())
+            .or_else(|| (0..self.rows.len()).find(with_key))
+    }
+
+    /// Put the cursor on the header at line `row`.
+    fn cursor_to_header_row(&mut self, row: usize) {
+        if let Some((key, at)) = self.header_at_row(row) {
+            self.header_cursor = Some(key);
+            self.header_at = at;
+            self.fix_header_cursor();
+        }
+    }
+
+    /// Put the cursor on a header identified before a rebuild.
+    fn cursor_to_header(&mut self, (key, at): (String, (String, usize))) {
+        self.header_cursor = Some(key);
+        self.header_at = at;
+        self.fix_header_cursor();
     }
 
     /// The `rows` index of the cursor's line (a header or a worktree).
@@ -2037,11 +2116,11 @@ impl App {
         self.selected_header_row().or_else(|| self.rows.iter().position(|r| *r == Row::Worktree(self.selected)))
     }
 
-    /// Put the cursor on header `key` (when it's on screen).
-    fn select_header(&mut self, key: String) {
-        if self.rows.iter().any(|r| header_key(r).as_ref() == Some(&key)) {
-            self.header_cursor = Some(key);
-            self.fix_header_cursor();
+    /// Put the cursor on the header `key` over line `anchor` (when one is
+    /// on screen).
+    fn select_header(&mut self, key: &str, anchor: usize) {
+        if let Some(row) = self.header_near(key, anchor) {
+            self.cursor_to_header_row(row);
         }
     }
 
@@ -2053,8 +2132,16 @@ impl App {
         let Some(key) = self.header_cursor.clone() else { return };
         if self.selected_header_row().is_none() {
             self.header_cursor = None;
+            // Its project's header in the same group.
             if let Some(project) = self.header_parent.get(&key).cloned() {
-                self.select_header(project);
+                let group = self.group_index(&self.header_at.0);
+                let anchor = self.row_group.iter().rposition(|&g| g == group).unwrap_or(0);
+                let first = self.row_group.iter().position(|&g| g == group).unwrap_or(0);
+                let row = (first..=anchor).find(|&n| header_key(&self.rows[n]).as_deref() == Some(project.as_str()));
+                match row {
+                    Some(row) => self.cursor_to_header_row(row),
+                    None => self.select_header(&project, anchor),
+                }
             }
         }
         let Some(at) = self.selected_header_row() else { return };
@@ -2071,16 +2158,19 @@ impl App {
         let before: Vec<String> = self.flat.iter().map(|v| v.worktree.id.clone()).collect();
         let at = before.iter().position(|x| x == id).unwrap_or(0);
         let enclosing = self.enclosing.get(at).cloned().unwrap_or_default();
+        // Which occurrence of each enclosing header, before the rebuild.
+        let row = self.rows.iter().position(|r| *r == Row::Worktree(at)).unwrap_or(0);
+        let headers: Vec<_> =
+            enclosing.iter().filter_map(|k| self.header_near(k, row).and_then(|n| self.header_at_row(n))).collect();
         self.rebuild_rows();
         if self.flat.iter().any(|v| v.worktree.id == id) {
             self.select_worktree(id);
             return;
         }
-        if let Some(key) = enclosing.into_iter().rev().find(|k| self.collapsed_headers.contains(k)) {
-            let shown = self.rows.iter().any(|r| header_key(r).as_ref() == Some(&key));
+        if let Some(header) = headers.into_iter().rev().find(|(k, _)| self.collapsed_headers.contains(k)) {
+            let shown = self.rows.iter().any(|r| header_key(r).as_ref() == Some(&header.0));
             if shown {
-                self.header_cursor = Some(key);
-                self.fix_header_cursor();
+                self.cursor_to_header(header);
                 return;
             }
         }
@@ -2101,7 +2191,8 @@ impl App {
                 self.rebuild_rows();
                 self.fix_header_cursor();
             } else if let Some(project) = self.header_parent.get(&key).cloned() {
-                self.select_header(project);
+                let anchor = self.selected_header_row().unwrap_or(0);
+                self.select_header(&project, anchor);
             }
             return;
         }
@@ -2116,10 +2207,13 @@ impl App {
             self.select_worktree(&root);
             return;
         };
-        self.collapsed_headers.insert(key.clone());
+        let anchor = self.cursor_row().unwrap_or(0);
+        let header = self.header_near(&key, anchor).and_then(|n| self.header_at_row(n));
+        self.collapsed_headers.insert(key);
         self.rebuild_rows();
-        self.header_cursor = Some(key);
-        self.fix_header_cursor();
+        if let Some(header) = header {
+            self.cursor_to_header(header);
+        }
     }
 
     /// →: on a folded header, unfold it; on an open one, step to the next
@@ -2281,21 +2375,17 @@ impl App {
     /// A click on a project or ticket header's fold arrow or `+N hidden`
     /// pill (`rows` index): select it and fold or unfold it.
     pub fn toggle_header(&mut self, row: usize) {
-        let Some(key) = self.rows.get(row).and_then(header_key) else { return };
-        if !self.collapsed_headers.remove(&key) {
-            self.collapsed_headers.insert(key.clone());
+        let Some(header) = self.header_at_row(row) else { return };
+        if !self.collapsed_headers.remove(&header.0) {
+            self.collapsed_headers.insert(header.0.clone());
         }
         self.rebuild_rows();
-        self.select_header(key);
-        self.fix_header_cursor();
+        self.cursor_to_header(header);
     }
 
     /// A click elsewhere on a header row (`rows` index): put the cursor on it.
     pub fn click_header(&mut self, row: usize) {
-        if let Some(key) = self.rows.get(row).and_then(header_key) {
-            self.header_cursor = Some(key);
-            self.fix_header_cursor();
-        }
+        self.cursor_to_header_row(row);
     }
 
     /// Unfold the stack hiding `id` (a just-created worktree must show up).
@@ -2331,22 +2421,23 @@ impl App {
     /// project/ticket headers (which can be selected, though they take no
     /// `flat` index).
     fn move_by(&mut self, delta: isize) {
-        let stops: Vec<&Row> = self.rows.iter().filter(|r| matches!(r, Row::Worktree(_)) || header_key(r).is_some()).collect();
+        // `rows` indices, not the rows themselves: headers with one key
+        // recur (a project in several groups), and are told apart by place.
+        let stops: Vec<usize> = (0..self.rows.len())
+            .filter(|&n| matches!(self.rows[n], Row::Worktree(_)) || header_key(&self.rows[n]).is_some())
+            .collect();
         if stops.is_empty() {
             return;
         }
-        let here = self.cursor_row().map(|r| &self.rows[r]);
-        let pos = here.and_then(|h| stops.iter().position(|s| *s == h)).unwrap_or(0);
-        match stops[crate::nav::moved(pos, delta, stops.len())] {
+        let pos = self.cursor_row().and_then(|h| stops.iter().position(|&s| s == h)).unwrap_or(0);
+        let to = stops[crate::nav::moved(pos, delta, stops.len())];
+        match self.rows[to] {
             Row::Worktree(i) => {
-                self.selected = *i;
+                self.selected = i;
                 self.header_cursor = None;
                 self.mark_selected_seen();
             }
-            r => {
-                self.header_cursor = header_key(r);
-                self.fix_header_cursor();
-            }
+            _ => self.cursor_to_header_row(to),
         }
     }
 }

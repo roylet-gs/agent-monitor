@@ -7690,6 +7690,161 @@ mod tests {
         insta::assert_snapshot!(render(&app, 110, 20));
     }
 
+    /// A busy dashboard sorted by Linear project: 120 worktrees over four
+    /// repos plus a `Reviewing` group, each repo with the same projects (so
+    /// `═ Alpha ═` and `═ No project ═` appear in several groups), tickets
+    /// whose epics recur across repos, stacks, three-session rows and 60
+    /// review requests.
+    fn busy_projects() -> App {
+        use am_core::settings::{Direction, SortCriterion, SortKey};
+        let mut app = perf_tests::big_fixture(120, 60);
+        let mut snap = app.snapshot.clone();
+        let projects = ["Alpha", "Beta", "Gamma"];
+        let mut n = 0usize;
+        for g in &mut snap.groups {
+            for v in &mut g.worktrees {
+                n += 1;
+                if let Some(l) = &mut v.linear {
+                    // Every fifth ticketed row has no project.
+                    if !n.is_multiple_of(5) {
+                        let name = projects[n % projects.len()];
+                        l.project = Some(LinearProject { id: name.into(), name: name.into(), color: None, url: None });
+                    }
+                    // Epics shared across repos.
+                    if !n.is_multiple_of(3) {
+                        let epic = format!("EPIC-{}", n % 4);
+                        l.parent = Some(am_core::model::LinearParent { identifier: epic.clone(), title: format!("Epic {epic}") });
+                    }
+                }
+            }
+            // As the collector's sort would: projects in order, project-less last.
+            g.worktrees.sort_by_key(|v| v.linear.as_ref().and_then(|l| l.project.as_ref()).map_or("~".to_string(), |p| p.name.clone()));
+        }
+        // Pulled review branches: the shared `Reviewing` group, ticketed too.
+        let mut reviewing = Vec::new();
+        for i in 0..6 {
+            let mut v = view(&format!("t{i}"), "r0", &format!("review/{i}"), None);
+            v.worktree.tmp_space = true;
+            let mut l = snap.groups[0].worktrees.iter().find_map(|v| v.linear.clone()).unwrap();
+            l.identifier = format!("ENG-9{i}");
+            l.parent = Some(am_core::model::LinearParent { identifier: "EPIC-1".into(), title: "Epic EPIC-1".into() });
+            l.project = (i % 2 == 0).then(|| LinearProject { id: "Alpha".into(), name: "Alpha".into(), color: None, url: None });
+            v.linear = Some(l);
+            reviewing.push(v);
+        }
+        reviewing.sort_by_key(|v| v.linear.as_ref().unwrap().project.is_none());
+        snap.groups.push(WorktreeGroup {
+            repo: Repository {
+                id: am_core::model::TMP_SPACE_GROUP_ID.into(),
+                path: String::new(),
+                name: am_core::model::TMP_SPACE_GROUP_NAME.into(),
+            },
+            worktrees: reviewing,
+        });
+        app.settings.worktree_sort = vec![SortCriterion { key: SortKey::LinearProject, direction: Direction::Asc, enabled: true }];
+        app.apply(snap);
+        app
+    }
+
+    /// The `rows` index of every line the cursor can stop on, top to bottom.
+    fn stops(app: &App) -> Vec<usize> {
+        app.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| matches!(r, Row::Worktree(_)) || crate::app::header_key(r).is_some())
+            .map(|(n, _)| n)
+            .collect()
+    }
+
+    /// `↓` from the top visits every stop once, in order, and `↑` from the
+    /// bottom does the same backwards; `j`/`k` move the same way.
+    fn assert_moves_line_by_line(app: &mut App, what: &str) {
+        let want = stops(app);
+        assert!(want.len() > 1, "{what}: nothing to move over");
+        for (down, up) in [(Key::Down, Key::Up), (Key::Char('j'), Key::Char('k'))] {
+            app.on_key(Key::Home);
+            let mut seen = vec![app.cursor_row().unwrap()];
+            for _ in 1..want.len() {
+                app.on_key(down);
+                seen.push(app.cursor_row().unwrap());
+            }
+            assert_eq!(seen, want, "{what}: {down:?} skipped or jumped");
+            app.on_key(down);
+            assert_eq!(app.cursor_row(), want.last().copied(), "{what}: {down:?} stays on the last line");
+            let mut seen = vec![app.cursor_row().unwrap()];
+            for _ in 1..want.len() {
+                app.on_key(up);
+                seen.push(app.cursor_row().unwrap());
+            }
+            seen.reverse();
+            assert_eq!(seen, want, "{what}: {up:?} skipped or jumped");
+            // A refresh keeps the cursor where it is, header or row.
+            for _ in 0..want.len() / 2 {
+                app.on_key(down);
+            }
+            let here = app.cursor_row();
+            app.apply(app.snapshot.clone());
+            assert_eq!(app.cursor_row(), here, "{what}: a refresh moved the cursor");
+        }
+    }
+
+    #[test]
+    fn the_cursor_moves_line_by_line_over_a_busy_folded_list() {
+        let mut app = busy_projects();
+        let headers = app.header_keys();
+        let count = |k: &str| headers.iter().filter(|h| *h == k).count();
+        assert!(count(crate::app::NO_PROJECT_KEY) > 1 && count("project:Alpha") > 1, "headers recur across groups: {headers:?}");
+        assert!(headers.iter().any(|h| h.starts_with("ticket:")) && !app.snapshot.stack.is_empty());
+        assert_moves_line_by_line(&mut app, "unfolded");
+        // Some stacks folded.
+        let roots = app.stack_roots();
+        app.collapsed.extend(roots.iter().step_by(2).cloned());
+        app.rebuild_rows();
+        assert_moves_line_by_line(&mut app, "stacks folded");
+        // A recurring project, `No project` and an epic folded.
+        app.collapsed_headers.extend(["project:Beta".to_string(), crate::app::NO_PROJECT_KEY.to_string(), "ticket:EPIC-1".to_string()]);
+        app.rebuild_rows();
+        assert_moves_line_by_line(&mut app, "headers folded");
+        // Everything folded: only headers (and unfoldable rows) are left.
+        app.on_key(Key::Char('z'));
+        assert_moves_line_by_line(&mut app, "all folded");
+        app.on_key(Key::Char('z'));
+        // Compact view drops ticket headers.
+        app.settings.compact_view = true;
+        app.rebuild_rows();
+        assert_moves_line_by_line(&mut app, "compact");
+    }
+
+    #[test]
+    fn folding_a_recurring_header_keeps_the_cursor_on_the_one_it_was_on() {
+        let mut app = busy_projects();
+        let rows_of = |app: &App, key: &str| -> Vec<usize> {
+            app.rows.iter().enumerate().filter(|(_, r)| crate::app::header_key(r).as_deref() == Some(key)).map(|(n, _)| n).collect()
+        };
+        for key in ["project:Alpha", crate::app::NO_PROJECT_KEY] {
+            let before = rows_of(&app, key);
+            assert!(before.len() > 1, "{key} recurs");
+            // Walk to its second occurrence.
+            app.on_key(Key::Home);
+            while app.cursor_row() != Some(before[1]) {
+                app.on_key(Key::Down);
+            }
+            app.on_key(Key::Enter);
+            assert!(app.collapsed_headers.contains(key));
+            assert_eq!(app.cursor_row(), Some(rows_of(&app, key)[1]), "{key}: folded, still on the second one");
+            app.on_key(Key::Enter);
+            assert_eq!(app.cursor_row(), Some(before[1]), "{key}: unfolded, still on the second one");
+            // A click on the last one selects that one, and its arrow folds it there.
+            let last = *before.last().unwrap();
+            app.click_header(last);
+            assert_eq!(app.cursor_row(), Some(last), "{key}: clicked");
+            app.toggle_header(last);
+            assert_eq!(app.cursor_row(), Some(*rows_of(&app, key).last().unwrap()), "{key}: folded by a click");
+            app.toggle_header(app.cursor_row().unwrap());
+            assert_eq!(app.cursor_row(), Some(last), "{key}: unfolded by a click");
+        }
+    }
+
     #[test]
     fn wrap_words_wraps_and_splits_long_words() {
         assert_eq!(wrap_words("one two three", 7), vec!["one two", "three"]);
