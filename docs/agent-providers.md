@@ -259,7 +259,7 @@ Most CLIs read hooks from a JSON file, but not all. A built-in picks how am's ho
    `paths::home_dir()` falls back to the passwd entry when `$HOME` is unset or empty (some CLIs run hooks with a scrubbed environment), so use it (or `harness::home_join`) rather than reading `$HOME`.
 2. Add one entry to `harness::BUILTIN`. Nothing else in am changes.
 3. Give it unit tests next to the module: normalisation, a full turn through `map_event_to_status`, the hook entry shape, and session discovery against a temp dir. Add an `am-hook` integration test that replays native payloads.
-4. Update this file, `README.md`, `CLAUDE.md` and `STATUS_MAPPING.md`.
+4. Update this file, `README.md`, `crates/am-core/CLAUDE.md` (the `harness/` entry) and `STATUS_MAPPING.md`.
 
 ## Built-in harnesses and the survey behind them (Oct 2026)
 

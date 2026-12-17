@@ -699,7 +699,7 @@ Everything is local: the database, settings and logs live in `~/.agent-monitor/`
 | `debug.log` (`debug.log.1`) | Log, rotated at `maxLogSizeMb` |
 | `scripts/<repo-id>.sh`, `scripts/<repo-id>.review.sh` | Per-repo startup and review scripts |
 
-See [CLAUDE.md](./CLAUDE.md) for the full architecture.
+See [CLAUDE.md](./CLAUDE.md), the per-crate `crates/*/CLAUDE.md` guides and [docs/architecture.md](./docs/architecture.md) for the architecture.
 
 ### Supported harnesses
 
@@ -876,7 +876,7 @@ pnpm test:e2e                                           # Docker E2E: only the s
 pnpm test:e2e:all                                       # Docker E2E: every spec
 ```
 
-Set `AM_DATA_DIR=/tmp/am-dev` to run against an isolated data directory. See [CLAUDE.md](./CLAUDE.md) for the architecture, test setup and release process.
+Set `AM_DATA_DIR=/tmp/am-dev` to run against an isolated data directory. See [CLAUDE.md](./CLAUDE.md) for the architecture and test setup, [e2e/README.md](./e2e/README.md) for the E2E tests and [docs/release.md](./docs/release.md) for the release process.
 
 ### Running a local build alongside the installed `am`
 
