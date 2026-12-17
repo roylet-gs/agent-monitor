@@ -21,7 +21,7 @@ Idempotent: detects existing PRs and updates them instead of failing.
    - Which crates and test modules are relevant
    - Which E2E scenarios should be tested (CLI commands, feature flows)
    - Whether TUI screenshots are needed (if `crates/am-tui` or anything shown on the dashboard changed)
-   - Whether docs need updating (`CLAUDE.md`, `README.md`, `STATUS_MAPPING.md` for status-rule changes)
+   - Whether docs need updating (the root or a crate's `CLAUDE.md`, `docs/architecture.md`, `e2e/README.md`, `README.md`, `STATUS_MAPPING.md` for status-rule changes)
 
 5. **Run `/capture-evidence`** — This spawns sub-agents to collect per-test evidence based on the diff analysis. The evidence markdown is returned.
 
